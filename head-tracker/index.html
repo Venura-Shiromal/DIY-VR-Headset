@@ -61,8 +61,24 @@
               <button class="button button-track" id="tracking-toggle" type="button">Start AprilTag Tracking</button>
               <button class="button button-muted" id="zero-local" type="button" disabled>Zero Local</button>
               <button class="button button-muted" id="calibrate-hook" type="button" disabled>CALIBRATE (ESP32 Hook)</button>
+              <label class="rotation-toggle" for="driver-rotation-toggle">
+                <input id="driver-rotation-toggle" type="checkbox" checked>
+                <span>Driver Rotation</span>
+              </label>
             </div>
           </div>
+
+          <section class="driver-readouts" aria-label="Live driver pose" aria-live="polite">
+            <div class="driver-readout-row">
+              <span>DRIVER XYZ</span>
+              <output id="driver-position-readout">X -- · Y -- · Z --</output>
+            </div>
+            <div class="driver-readout-row">
+              <span>ROTATION</span>
+              <output id="driver-rotation-readout">No valid quat / rpy</output>
+            </div>
+            <div class="driver-rotation-state" id="driver-rotation-state">No rotation data</div>
+          </section>
 
           <div class="gizmo-mode" role="group" aria-label="Gizmo mode">
             <button class="mode-button is-active" type="button" data-transform-mode="rotate" aria-pressed="true">Rotate</button>
@@ -125,7 +141,7 @@
           </div>
         </aside>
       </section>
-      <footer class="page-footer">AprilTag position tracking · ESP32-S3 orientation input is a future hook</footer>
+      <footer class="page-footer">AprilTag pose tracking · ESP32-S3 input remains a future hook</footer>
     </main>
   </body>
 </html>

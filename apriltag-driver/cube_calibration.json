@@ -1,0 +1,290 @@
+{
+  "version": 1,
+  "reference_face": "front",
+  "matrix_convention": "R_tag_to_cube maps cube-frame vectors into tag coordinates; R_cam_from_cube = R_cam_from_tag @ R_tag_to_cube.",
+  "translation_assumption": "Tags are centered on their face and local +Z points outward; t_tag_to_cube = [0, 0, -HALF_CUBE_M] in each tag frame.",
+  "tag_size_m": 0.045,
+  "half_cube_m": 0.03125,
+  "faces": {
+    "top": {
+      "tag_id": 0,
+      "R_tag_to_cube": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          -1
+        ],
+        [
+          0,
+          1,
+          0
+        ]
+      ],
+      "t_tag_to_cube": [
+        0.0,
+        0.0,
+        -0.03125
+      ]
+    },
+    "front": {
+      "tag_id": 1,
+      "R_tag_to_cube": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          0,
+          1
+        ]
+      ],
+      "t_tag_to_cube": [
+        0.0,
+        0.0,
+        -0.03125
+      ]
+    },
+    "right": {
+      "tag_id": 2,
+      "R_tag_to_cube": [
+        [
+          0,
+          0,
+          -1
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ]
+      ],
+      "t_tag_to_cube": [
+        0.0,
+        0.0,
+        -0.03125
+      ]
+    },
+    "left": {
+      "tag_id": 3,
+      "R_tag_to_cube": [
+        [
+          0,
+          0,
+          1
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          -1,
+          0,
+          0
+        ]
+      ],
+      "t_tag_to_cube": [
+        0.0,
+        0.0,
+        -0.03125
+      ]
+    },
+    "bottom": {
+      "tag_id": 4,
+      "R_tag_to_cube": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          1
+        ],
+        [
+          0,
+          -1,
+          0
+        ]
+      ],
+      "t_tag_to_cube": [
+        0.0,
+        0.0,
+        -0.03125
+      ]
+    }
+  },
+  "tag_offsets": {
+    "0": {
+      "R_tag_to_cube": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          -1
+        ],
+        [
+          0,
+          1,
+          0
+        ]
+      ],
+      "t_tag_to_cube": [
+        0.0,
+        0.0,
+        -0.03125
+      ]
+    },
+    "1": {
+      "R_tag_to_cube": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          0,
+          1
+        ]
+      ],
+      "t_tag_to_cube": [
+        0.0,
+        0.0,
+        -0.03125
+      ]
+    },
+    "2": {
+      "R_tag_to_cube": [
+        [
+          0,
+          0,
+          -1
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ]
+      ],
+      "t_tag_to_cube": [
+        0.0,
+        0.0,
+        -0.03125
+      ]
+    },
+    "3": {
+      "R_tag_to_cube": [
+        [
+          0,
+          0,
+          1
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          -1,
+          0,
+          0
+        ]
+      ],
+      "t_tag_to_cube": [
+        0.0,
+        0.0,
+        -0.03125
+      ]
+    },
+    "4": {
+      "R_tag_to_cube": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          1
+        ],
+        [
+          0,
+          -1,
+          0
+        ]
+      ],
+      "t_tag_to_cube": [
+        0.0,
+        0.0,
+        -0.03125
+      ]
+    }
+  },
+  "verification": {
+    "captured_pair_observations": 5,
+    "mean_snap_error_deg": 2.592484039835133,
+    "max_snap_error_deg": 4.238410353871382,
+    "pair_votes": {
+      "front-left": {
+        "observations": 1,
+        "consensus_votes": 1,
+        "max_consensus_error_deg": 0.0
+      },
+      "front-bottom": {
+        "observations": 2,
+        "consensus_votes": 2,
+        "max_consensus_error_deg": 0.0
+      },
+      "front-right": {
+        "observations": 1,
+        "consensus_votes": 1,
+        "max_consensus_error_deg": 0.0
+      },
+      "front-top": {
+        "observations": 1,
+        "consensus_votes": 1,
+        "max_consensus_error_deg": 0.0
+      }
+    },
+    "pairwise_closure_error_deg": {
+      "front-left": 0.0,
+      "front-bottom": 0.0,
+      "front-right": 0.0,
+      "front-top": 0.0
+    }
+  }
+}

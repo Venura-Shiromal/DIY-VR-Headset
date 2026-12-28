@@ -8,7 +8,14 @@ function axisInput(axisName) {
   return document.querySelectorAll(`[data-pose-axis="${axisName}"]`);
 }
 
-export function bindPoseUI({ headset, setMode, setManualEnabled, resetView, driver }) {
+export function bindPoseUI({
+  headset,
+  setMode,
+  setManualEnabled,
+  setDriverRotationEnabled,
+  resetView,
+  driver,
+}) {
   const inputs = document.querySelectorAll("[data-pose-axis]");
   const manualControls = [
     ...inputs,
@@ -20,8 +27,42 @@ export function bindPoseUI({ headset, setMode, setManualEnabled, resetView, driv
   const trackingButton = document.querySelector("#tracking-toggle");
   const zeroButton = document.querySelector("#zero-local");
   const calibrateButton = document.querySelector("#calibrate-hook");
+  const rotationToggle = document.querySelector("#driver-rotation-toggle");
+  const driverPositionReadout = document.querySelector("#driver-position-readout");
+  const driverRotationReadout = document.querySelector("#driver-rotation-readout");
+  const driverRotationState = document.querySelector("#driver-rotation-state");
   let poseAvailable = false;
   let trackingActive = false;
+  let latestDriverPosition = null;
+  let latestDriverRotation = null;
+  let rotationApplied = CONFIG.driver.applyDriverRotation;
+
+  function updateDriverReadouts(position = null, rotation = latestDriverRotation) {
+    if (position) {
+      latestDriverPosition = position;
+    }
+    driverPositionReadout.textContent = latestDriverPosition
+      ? `X ${latestDriverPosition.x.toFixed(2)} · Y ${latestDriverPosition.y.toFixed(2)} · Z ${latestDriverPosition.z.toFixed(2)}`
+      : "X -- · Y -- · Z --";
+
+    latestDriverRotation = rotation;
+    if (rotation?.quat) {
+      driverRotationReadout.textContent = `quat wxyz [${rotation.quat.map((value) => value.toFixed(3)).join(", ")}]`;
+    } else if (rotation?.rpy) {
+      const { roll, pitch, yaw } = rotation.rpy;
+      driverRotationReadout.textContent =
+        `rpy ZYX° [${roll.toFixed(1)}, ${pitch.toFixed(1)}, ${yaw.toFixed(1)}]`;
+    } else {
+      driverRotationReadout.textContent = "No valid quat / rpy";
+    }
+
+    const hasRotation = Boolean(rotation?.quat || rotation?.rpy);
+    driverRotationState.textContent = !hasRotation
+      ? "No rotation data"
+      : rotationApplied
+        ? `Applying ${rotation.quat ? "quat" : "rpy"}`
+        : `Ignoring ${rotation.quat ? "quat" : "rpy"}`;
+  }
 
   function syncFromModel() {
     for (const axis of rotationAxes) {
@@ -93,6 +134,13 @@ export function bindPoseUI({ headset, setMode, setManualEnabled, resetView, driv
     zeroButton.disabled = !tracking || !poseAvailable;
   }
 
+  rotationToggle.checked = rotationApplied;
+  rotationToggle.addEventListener("change", () => {
+    rotationApplied = rotationToggle.checked;
+    setDriverRotationEnabled(rotationApplied);
+    updateDriverReadouts(null);
+  });
+
   for (const input of inputs) {
     input.addEventListener(input.type === "range" ? "input" : "change", applyInput);
   }
@@ -146,10 +194,15 @@ export function bindPoseUI({ headset, setMode, setManualEnabled, resetView, driv
   calibrateButton.title = "Reserved for the future ESP32-S3 CALIBRATE command.";
   syncFromModel();
   setTrackingState({ state: "idle", tracking: false });
+  updateDriverReadouts();
 
   return {
     syncFromModel,
     setTrackingState,
+    updateDriverReadouts({ position, rotation, rotationApplied: isApplied }) {
+      rotationApplied = isApplied;
+      updateDriverReadouts(position, rotation);
+    },
     setPoseAvailable(available) {
       poseAvailable = available;
       zeroButton.disabled = !available || !trackingActive;

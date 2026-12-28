@@ -1,10 +1,18 @@
 export const CONFIG = Object.freeze({
   driver: Object.freeze({
     websocketUrl: "ws://127.0.0.1:8765",
+    applyDriverRotation: true,
     connectionTimeoutMs: 5000,
     stopTimeoutMs: 5000,
     reconnectBaseMs: 500,
     reconnectMaxMs: 5000,
+    rotationConvention: Object.freeze({
+      quaternionOrder: "wxyz",
+      rpyOrder: "ZYX",
+      rpyDegrees: true,
+      // Camera-to-scene coordinate conversion, not a local yaw/pitch correction.
+      basisQuaternionWxyz: Object.freeze([0, 1, 0, 0]),
+    }),
     frame: Object.freeze({
       axes: Object.freeze({
         x: Object.freeze({ source: "x", sign: 1 }),

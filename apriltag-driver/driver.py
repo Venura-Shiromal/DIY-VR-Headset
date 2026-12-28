@@ -17,8 +17,14 @@ from websockets.exceptions import ConnectionClosed
 from config import (
     CAM_INDEX,
     DETECTOR_THREADS,
+    DEGREES,
+    EULER_ORDER,
     FRAME_H,
     FRAME_W,
+    HALF_CUBE_M,
+    INVERT_ROLL,
+    INVERT_PITCH,
+    INVERT_YAW,
     MIN_DETECTION_AREA_PX,
     TAG_OFFSETS,
     TAG_SIZE_M,
@@ -26,6 +32,15 @@ from config import (
     WS_PORT,
     camera_matrix,
     dist_coeffs,
+)
+from pose_math import (
+    apply_rpy_axis_inversions,
+    average_quaternions,
+    compose_cube_pose,
+    matrix_to_quaternion,
+    quaternion_to_matrix,
+    rotation_matrix_to_rpy,
+    solve_tag_pose,
 )
 
 LOGGER = logging.getLogger("apriltag-driver")
@@ -46,9 +61,15 @@ def detection_area(corners: np.ndarray) -> float:
     return float(cv2.contourArea(contour))
 
 
-def estimate_cube_center(detections: list[Any]) -> tuple[np.ndarray, list[int]] | None:
-    """Estimate the cube center from area-weighted, valid tag poses."""
+def estimate_cube_pose(
+    detections: list[Any],
+    invert_pitch: bool = INVERT_PITCH,
+    invert_yaw: bool = INVERT_YAW,
+    invert_roll: bool = INVERT_ROLL,
+) -> dict[str, Any] | None:
+    """Fuse whichever calibrated face-tag poses are valid in this frame."""
     centers: list[np.ndarray] = []
+    quaternions: list[np.ndarray] = []
     weights: list[float] = []
     tag_ids: list[int] = []
 
@@ -58,35 +79,78 @@ def estimate_cube_center(detections: list[Any]) -> tuple[np.ndarray, list[int]] 
             continue
 
         corners = np.asarray(detection.corners, dtype=np.float64)
+        if corners.shape != (4, 2) or not np.all(np.isfinite(corners)):
+            continue
         area = detection_area(corners)
         if area < MIN_DETECTION_AREA_PX:
             continue
 
-        solved, rotation_vector, translation_vector = cv2.solvePnP(
+        solved_pose = solve_tag_pose(
             OBJECT_CORNERS,
             corners,
             camera_matrix,
             dist_coeffs,
-            flags=cv2.SOLVEPNP_IPPE_SQUARE,
         )
-        if not solved:
+        if solved_pose is None:
             continue
 
-        rotation_matrix, _ = cv2.Rodrigues(rotation_vector)
-        tag_to_center = np.asarray(TAG_OFFSETS[tag_id], dtype=np.float64).reshape(3, 1)
-        center = rotation_matrix @ tag_to_center + translation_vector.reshape(3, 1)
-        if not np.all(np.isfinite(center)):
+        rotation_cam_from_tag, translation_vector, _ = solved_pose
+        tag_extrinsic = TAG_OFFSETS[tag_id]
+        rotation_tag_to_cube = np.asarray(
+            tag_extrinsic["R_tag_to_cube"],
+            dtype=np.float64,
+        )
+        translation_tag_to_cube = np.asarray(
+            tag_extrinsic["t_tag_to_cube"],
+            dtype=np.float64,
+        ).reshape(3, 1)
+        # t_tag_to_cube is the center's vector from the tag origin in tag coordinates.
+        center, rotation_cam_from_cube = compose_cube_pose(
+            rotation_cam_from_tag,
+            translation_vector,
+            rotation_tag_to_cube,
+            translation_tag_to_cube,
+        )
+        if (
+            not np.all(np.isfinite(center))
+            or not np.all(np.isfinite(rotation_cam_from_cube))
+        ):
             continue
 
-        centers.append(center.reshape(3))
+        centers.append(center)
+        quaternions.append(matrix_to_quaternion(rotation_cam_from_cube))
         weights.append(area)
         tag_ids.append(tag_id)
 
     if not centers:
         return None
 
-    weighted_center = np.average(np.stack(centers), axis=0, weights=np.asarray(weights))
-    return weighted_center, tag_ids
+    area_weights = np.asarray(weights, dtype=np.float64)
+    weighted_center = np.average(np.stack(centers), axis=0, weights=area_weights)
+    weighted_quaternion = average_quaternions(np.stack(quaternions), area_weights)
+    fused_rotation = quaternion_to_matrix(weighted_quaternion)
+    if invert_roll or invert_pitch or invert_yaw:
+        fused_rotation = apply_rpy_axis_inversions(
+            fused_rotation,
+            invert_roll=invert_roll,
+            invert_pitch=invert_pitch,
+            invert_yaw=invert_yaw,
+            euler_order=EULER_ORDER,
+            degrees=DEGREES,
+        )
+        weighted_quaternion = matrix_to_quaternion(fused_rotation)
+    roll, pitch, yaw = rotation_matrix_to_rpy(
+        fused_rotation,
+        euler_order=EULER_ORDER,
+        degrees=DEGREES,
+    )
+    return {
+        "position": weighted_center,
+        "rotation": fused_rotation,
+        "quat": weighted_quaternion,
+        "rpy": {"roll": roll, "pitch": pitch, "yaw": yaw},
+        "tags": tag_ids,
+    }
 
 
 class CameraWorker:
@@ -97,10 +161,16 @@ class CameraWorker:
         loop: asyncio.AbstractEventLoop,
         messages: asyncio.Queue[str],
         preview: bool,
+        invert_pitch: bool,
+        invert_yaw: bool,
+        invert_roll: bool,
     ) -> None:
         self._loop = loop
         self._messages = messages
         self._preview = preview
+        self._invert_roll = invert_roll
+        self._invert_pitch = invert_pitch
+        self._invert_yaw = invert_yaw
         self._stop_event = threading.Event()
         self._thread = threading.Thread(target=self._run, name="apriltag-camera", daemon=True)
 
@@ -157,10 +227,15 @@ class CameraWorker:
 
                 grayscale = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
                 detections = detector.detect(grayscale, estimate_tag_pose=False)
-                estimate = estimate_cube_center(detections)
+                estimate = estimate_cube_pose(
+                    detections,
+                    invert_roll=self._invert_roll,
+                    invert_pitch=self._invert_pitch,
+                    invert_yaw=self._invert_yaw,
+                )
 
                 if estimate is not None:
-                    center, tag_ids = estimate
+                    center = estimate["position"]
                     self._publish(
                         {
                             "type": "pose",
@@ -168,8 +243,10 @@ class CameraWorker:
                             "x": float(center[0]),
                             "y": float(center[1]),
                             "z": float(center[2]),
-                            "tags": tag_ids,
-                            "count": len(tag_ids),
+                            "quat": [float(value) for value in estimate["quat"]],
+                            "rpy": estimate["rpy"],
+                            "tags": estimate["tags"],
+                            "count": len(estimate["tags"]),
                             "ts": time.time(),
                         }
                     )
@@ -188,6 +265,16 @@ class CameraWorker:
                             0.6,
                             (60, 220, 100),
                             2,
+                        )
+                    if estimate is not None:
+                        cube_rotation_vector, _ = cv2.Rodrigues(estimate["rotation"])
+                        cv2.drawFrameAxes(
+                            preview,
+                            camera_matrix,
+                            dist_coeffs,
+                            cube_rotation_vector,
+                            estimate["position"].reshape(3, 1),
+                            HALF_CUBE_M,
                         )
                     cv2.imshow(preview_window, preview)
                     if cv2.waitKey(1) & 0xFF == ord("q"):
@@ -211,9 +298,18 @@ class CameraWorker:
 class DriverSession:
     """State transitions and outgoing messages for the sole control client."""
 
-    def __init__(self, preview: bool) -> None:
+    def __init__(
+        self,
+        preview: bool,
+        invert_pitch: bool = INVERT_PITCH,
+        invert_yaw: bool = INVERT_YAW,
+        invert_roll: bool = INVERT_ROLL,
+    ) -> None:
         self.messages: asyncio.Queue[str] = asyncio.Queue(maxsize=32)
         self.preview = preview
+        self.invert_roll = invert_roll
+        self.invert_pitch = invert_pitch
+        self.invert_yaw = invert_yaw
         self.worker: CameraWorker | None = None
         self._transition_lock = asyncio.Lock()
 
@@ -222,7 +318,14 @@ class DriverSession:
             if self.worker is not None:
                 return
             self._discard_pending_messages()
-            self.worker = CameraWorker(loop, self.messages, self.preview)
+            self.worker = CameraWorker(
+                loop,
+                self.messages,
+                self.preview,
+                self.invert_pitch,
+                self.invert_yaw,
+                self.invert_roll,
+            )
             self.worker.start()
 
     async def stop(self) -> None:
@@ -305,8 +408,20 @@ async def handle_client(
             session._discard_pending_messages()
 
 
-async def run_server(preview: bool, host: str, port: int) -> None:
-    session = DriverSession(preview)
+async def run_server(
+    preview: bool,
+    host: str,
+    port: int,
+    invert_pitch: bool = INVERT_PITCH,
+    invert_yaw: bool = INVERT_YAW,
+    invert_roll: bool = INVERT_ROLL,
+) -> None:
+    session = DriverSession(
+        preview,
+        invert_pitch=invert_pitch,
+        invert_yaw=invert_yaw,
+        invert_roll=invert_roll,
+    )
     client_lock = asyncio.Lock()
 
     async def connected(websocket: ServerConnection) -> None:
@@ -329,13 +444,73 @@ def main() -> None:
     parser.add_argument("--preview", action="store_true", help="show the OpenCV debug preview")
     parser.add_argument("--host", default=WS_HOST, help="WebSocket bind host")
     parser.add_argument("--port", type=int, default=WS_PORT, help="WebSocket bind port")
+    roll_group = parser.add_mutually_exclusive_group()
+    roll_group.add_argument(
+        "--invert-roll",
+        dest="invert_roll",
+        action="store_true",
+        help="invert output roll (default from config.py)",
+    )
+    roll_group.add_argument(
+        "--no-invert-roll",
+        dest="invert_roll",
+        action="store_false",
+        help="preserve output roll (override config.py)",
+    )
+    parser.set_defaults(invert_roll=INVERT_ROLL)
+    pitch_group = parser.add_mutually_exclusive_group()
+    pitch_group.add_argument(
+        "--invert-pitch",
+        dest="invert_pitch",
+        action="store_true",
+        help="invert output pitch (default from config.py)",
+    )
+    pitch_group.add_argument(
+        "--no-invert-pitch",
+        dest="invert_pitch",
+        action="store_false",
+        help="preserve output pitch (override config.py)",
+    )
+    parser.set_defaults(invert_pitch=INVERT_PITCH)
+    yaw_group = parser.add_mutually_exclusive_group()
+    yaw_group.add_argument(
+        "--invert-yaw",
+        dest="invert_yaw",
+        action="store_true",
+        help="invert output yaw (default from config.py)",
+    )
+    yaw_group.add_argument(
+        "--no-invert-yaw",
+        dest="invert_yaw",
+        action="store_false",
+        help="preserve output yaw (override config.py)",
+    )
+    parser.set_defaults(invert_yaw=INVERT_YAW)
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
+    LOGGER.info(
+        "Pose rotation convention: EULER_ORDER=%s; R=Rz(yaw) @ Ry(pitch) @ Rx(roll); "
+        "roll about +X, pitch about +Y, yaw about +Z; quat=[w,x,y,z] from the same R; "
+        "INVERT_ROLL=%s, INVERT_PITCH=%s, INVERT_YAW=%s",
+        EULER_ORDER,
+        args.invert_roll,
+        args.invert_pitch,
+        args.invert_yaw,
+    )
     try:
-        asyncio.run(run_server(args.preview, args.host, args.port))
+        asyncio.run(
+            run_server(
+                args.preview,
+                args.host,
+                args.port,
+                args.invert_pitch,
+                args.invert_yaw,
+                args.invert_roll,
+            )
+        )
     except KeyboardInterrupt:
         LOGGER.info("AprilTag driver stopped")
 

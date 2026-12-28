@@ -325,6 +325,58 @@ h2 {
   max-width: 230px;
 }
 
+.rotation-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #aab6c6;
+  font-family: "DM Mono", monospace;
+  font-size: 9px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.rotation-toggle input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--cyan);
+}
+
+.driver-readouts {
+  display: grid;
+  gap: 7px;
+  margin: -5px 0 17px;
+  padding: 10px 11px;
+  border: 1px solid rgba(117, 137, 163, 0.16);
+  border-radius: 7px;
+  background: rgba(15, 21, 30, 0.58);
+  font-family: "DM Mono", monospace;
+  font-size: 9px;
+}
+
+.driver-readout-row {
+  display: grid;
+  grid-template-columns: 67px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+}
+
+.driver-readout-row > span {
+  color: #748399;
+}
+
+.driver-readout-row output {
+  overflow-wrap: anywhere;
+  color: #c5d0dd;
+  line-height: 1.5;
+}
+
+.driver-rotation-state {
+  color: var(--cyan);
+  text-transform: uppercase;
+}
+
 .button-track {
   border-color: rgba(84, 214, 223, 0.28);
   background: #245c65;

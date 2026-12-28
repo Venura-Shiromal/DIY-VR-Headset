@@ -1,6 +1,9 @@
 import * as THREE from "three";
 import { CONFIG } from "./config.js";
 
+export const POSE_SOURCE = "quat"; // Set to "rpy" for manual debug only.
+export const VIEWER_SIGN = Object.freeze({ roll: 1, pitch: 1, yaw: 1 });
+
 export function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
@@ -51,6 +54,92 @@ export function mapDriverPosition(pose, frame = CONFIG.driver.frame, origin = nu
   return position;
 }
 
+export function normalizeDriverQuaternion(quaternion, order = "wxyz") {
+  if (!Array.isArray(quaternion) || quaternion.length !== 4) return null;
+  const values = quaternion.map(Number);
+  if (!values.every(Number.isFinite)) return null;
+
+  let wxyz;
+  if (order === "wxyz") {
+    wxyz = values;
+  } else if (order === "xyzw") {
+    wxyz = [values[3], values[0], values[1], values[2]];
+  } else {
+    throw new TypeError(`Unsupported driver quaternion order: ${order}`);
+  }
+
+  const norm = Math.hypot(...wxyz);
+  if (!Number.isFinite(norm) || norm < 1e-12) return null;
+  return wxyz.map((value) => value / norm);
+}
+
+export function normalizeDriverRotation(
+  message,
+  convention = CONFIG.driver.rotationConvention,
+  source = POSE_SOURCE,
+) {
+  if (source === "quat") {
+    const quat = normalizeDriverQuaternion(message.quat, convention.quaternionOrder);
+    return quat ? { quat, rpy: null } : null;
+  }
+  if (source === "rpy") {
+    const rpy = message.rpy;
+    if (
+      !rpy ||
+      !["roll", "pitch", "yaw"].every((axis) => Number.isFinite(Number(rpy[axis])))
+    ) {
+      return null;
+    }
+    return {
+      quat: null,
+      rpy: {
+        roll: Number(rpy.roll) * VIEWER_SIGN.roll,
+        pitch: Number(rpy.pitch) * VIEWER_SIGN.pitch,
+        yaw: Number(rpy.yaw) * VIEWER_SIGN.yaw,
+      },
+    };
+  }
+  throw new TypeError(`Unsupported pose source: ${source}`);
+}
+
+function mapCameraQuaternion(source, convention) {
+  const [basisW, basisX, basisY, basisZ] = convention.basisQuaternionWxyz;
+  const basis = new THREE.Quaternion(basisX, basisY, basisZ, basisW).normalize();
+  // Apply the camera-to-scene basis change once for the selected pose source.
+  return basis.clone().multiply(source).multiply(basis.clone().invert()).normalize();
+}
+
+export function mapDriverRotation(
+  rotation,
+  convention = CONFIG.driver.rotationConvention,
+  source = POSE_SOURCE,
+) {
+  if (!rotation) return null;
+
+  if (source === "quat") {
+    const quaternion = normalizeDriverQuaternion(rotation.quat, "wxyz");
+    if (!quaternion) return null;
+    const [w, x, y, z] = quaternion;
+    return mapCameraQuaternion(new THREE.Quaternion(x, y, z, w), convention);
+  }
+
+  if (source === "rpy" && rotation.rpy) {
+    const scale = convention.rpyDegrees ? Math.PI / 180 : 1;
+    const euler = new THREE.Euler(
+      rotation.rpy.roll * scale,
+      rotation.rpy.pitch * scale,
+      rotation.rpy.yaw * scale,
+      convention.rpyOrder,
+    );
+    return mapCameraQuaternion(
+      new THREE.Quaternion().setFromEuler(euler).normalize(),
+      convention,
+    );
+  }
+  if (source === "rpy") return null;
+  throw new TypeError(`Unsupported pose source: ${source}`);
+}
+
 const SOURCE_HOOKS = Object.freeze({
   replay: "Replay source is not implemented yet.",
   esp32: "ESP32 source is not implemented yet.",
@@ -94,6 +183,7 @@ export class DriverSource {
     this.tracking = false;
     this.reconnectAttempt = 0;
     this.lastPose = null;
+    this.lastRotation = null;
     this.localOrigin = null;
   }
 
@@ -102,6 +192,7 @@ export class DriverSource {
     this.shouldRun = true;
     this.reconnectAttempt = 0;
     this.lastPose = null;
+    this.lastRotation = null;
     this.localOrigin = null;
     this._setStatus("connecting", false);
     if (this.socket?.readyState === WebSocket.OPEN) {
@@ -242,6 +333,7 @@ export class DriverSource {
     }
 
     this.lastPose = { x: Number(message.x), y: Number(message.y), z: Number(message.z) };
+    this.lastRotation = normalizeDriverRotation(message);
     this.onPose(
       mapDriverPosition(this.lastPose, CONFIG.driver.frame, this.localOrigin),
       message,
