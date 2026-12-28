@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#10141c">
+    <title>Head Tracker | Manual 3D Visualizer</title>
+    <link rel="stylesheet" href="./style.css">
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+        }
+      }
+    </script>
+    <script type="module" src="./src/main.js"></script>
+  </head>
+  <body>
+    <main class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="./" aria-label="Head Tracker home">
+          <span class="brand-mark" aria-hidden="true">HT</span>
+          <span>HEAD TRACKER <span class="brand-subtitle">/ MANUAL VISUALIZER</span></span>
+        </a>
+        <span class="mode-indicator"><span class="status-dot"></span> MANUAL MODE</span>
+      </header>
+
+      <section class="workspace" aria-label="Headset visualizer">
+        <div class="viewport-panel">
+          <div class="viewport-heading">
+            <div>
+              <p class="eyebrow">3D PREVIEW</p>
+              <h1>Headset pose</h1>
+            </div>
+            <div class="viewport-actions">
+              <button class="button button-muted" id="reset-view" type="button">Reset view</button>
+              <button class="button button-primary" id="reset-pose" type="button">Reset pose</button>
+            </div>
+          </div>
+          <div class="viewport" id="viewport" aria-label="Interactive 3D headset model">
+            <div class="viewport-hint">Drag the gizmo to adjust the headset. Drag empty space to orbit.</div>
+            <div class="loading-message" id="loading-message">Loading 3D preview…</div>
+          </div>
+          <div class="viewport-footer">
+            <span><i class="legend-dot rotation-dot"></i> Rotation gizmo</span>
+            <span><i class="legend-dot position-dot"></i> Position gizmo</span>
+            <span class="units-note">Angles: degrees · Position: scene units</span>
+          </div>
+        </div>
+
+        <aside class="control-panel" aria-label="Manual headset controls">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">MANUAL CONTROLS</p>
+              <h2>Pose adjustment</h2>
+            </div>
+            <span class="manual-tag">LOCAL</span>
+          </div>
+
+          <div class="gizmo-mode" role="group" aria-label="Gizmo mode">
+            <button class="mode-button is-active" type="button" data-transform-mode="rotate" aria-pressed="true">Rotate</button>
+            <button class="mode-button" type="button" data-transform-mode="translate" aria-pressed="false">Position</button>
+          </div>
+
+          <section class="control-section" aria-labelledby="rotation-heading">
+            <div class="section-title">
+              <h3 id="rotation-heading">Rotation</h3>
+              <span class="axis-key">X · Y · Z</span>
+            </div>
+            <div class="control-row">
+              <label class="axis-label axis-x" for="rotation-x-number">X</label>
+              <input id="rotation-x-range" type="range" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-x" aria-label="Rotate around X axis">
+              <input id="rotation-x-number" class="number-input" type="number" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-x" aria-label="Rotation X in degrees">
+              <span class="unit">°</span>
+            </div>
+            <div class="control-row">
+              <label class="axis-label axis-y" for="rotation-y-number">Y</label>
+              <input id="rotation-y-range" type="range" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-y" aria-label="Rotate around Y axis">
+              <input id="rotation-y-number" class="number-input" type="number" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-y" aria-label="Rotation Y in degrees">
+              <span class="unit">°</span>
+            </div>
+            <div class="control-row">
+              <label class="axis-label axis-z" for="rotation-z-number">Z</label>
+              <input id="rotation-z-range" type="range" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-z" aria-label="Rotate around Z axis">
+              <input id="rotation-z-number" class="number-input" type="number" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-z" aria-label="Rotation Z in degrees">
+              <span class="unit">°</span>
+            </div>
+          </section>
+
+          <section class="control-section position-section" aria-labelledby="position-heading">
+            <div class="section-title">
+              <h3 id="position-heading">Position</h3>
+              <span class="axis-key">X · Y · Z</span>
+            </div>
+            <div class="control-row">
+              <label class="axis-label axis-x" for="position-x-number">X</label>
+              <input id="position-x-range" type="range" min="-1.5" max="1.5" step="0.01" value="0" data-pose-axis="position-x" aria-label="Position on X axis">
+              <input id="position-x-number" class="number-input" type="number" min="-1.5" max="1.5" step="0.01" value="0" data-pose-axis="position-x" aria-label="Position X">
+              <span class="unit">u</span>
+            </div>
+            <div class="control-row">
+              <label class="axis-label axis-y" for="position-y-number">Y</label>
+              <input id="position-y-range" type="range" min="-1.5" max="1.5" step="0.01" value="0" data-pose-axis="position-y" aria-label="Position on Y axis">
+              <input id="position-y-number" class="number-input" type="number" min="-1.5" max="1.5" step="0.01" value="0" data-pose-axis="position-y" aria-label="Position Y">
+              <span class="unit">u</span>
+            </div>
+            <div class="control-row">
+              <label class="axis-label axis-z" for="position-z-number">Z</label>
+              <input id="position-z-range" type="range" min="-1.5" max="1.5" step="0.01" value="0" data-pose-axis="position-z" aria-label="Position on Z axis">
+              <input id="position-z-number" class="number-input" type="number" min="-1.5" max="1.5" step="0.01" value="0" data-pose-axis="position-z" aria-label="Position Z">
+              <span class="unit">u</span>
+            </div>
+          </section>
+
+          <div class="panel-note">
+            <span class="note-icon" aria-hidden="true">i</span>
+            <p>Adjust with the gizmo, sliders, or numeric fields. Values stay in sync.</p>
+          </div>
+        </aside>
+      </section>
+      <footer class="page-footer">Manual pose controls · Sensor input is not active</footer>
+    </main>
+  </body>
+</html>
