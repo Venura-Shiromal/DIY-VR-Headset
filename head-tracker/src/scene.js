@@ -99,6 +99,14 @@ export function createVisualizer(container, onPoseChange) {
       transformControls.setMode(mode);
       transformControls.setSpace(mode === "translate" ? "world" : "local");
     },
+    setManualEnabled(enabled) {
+      if (enabled) {
+        transformControls.attach(headset);
+      } else {
+        transformControls.detach();
+      }
+      orbitControls.enabled = true;
+    },
     resetView() {
       viewCamera.position.set(2.35, 1.65, -3.4);
       orbitControls.target.set(0, 0, 0);

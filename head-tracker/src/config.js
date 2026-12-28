@@ -1,4 +1,20 @@
 export const CONFIG = Object.freeze({
+  driver: Object.freeze({
+    websocketUrl: "ws://127.0.0.1:8765",
+    connectionTimeoutMs: 5000,
+    stopTimeoutMs: 5000,
+    reconnectBaseMs: 500,
+    reconnectMaxMs: 5000,
+    frame: Object.freeze({
+      axes: Object.freeze({
+        x: Object.freeze({ source: "x", sign: 1 }),
+        y: Object.freeze({ source: "y", sign: -1 }),
+        z: Object.freeze({ source: "z", sign: -1 }),
+      }),
+      unitsPerMeter: 2,
+      deadbandMeters: 0.003,
+    }),
+  }),
   orientation: Object.freeze({
     axisMapping: Object.freeze({
       roll: "x",
@@ -18,9 +34,11 @@ export const CONFIG = Object.freeze({
       yaw: 0,
     }),
   }),
-  transport: Object.freeze({
+  esp32: Object.freeze({
     websocketUrl: "ws://192.168.4.1/ws",
-    timeoutMs: 5000,
+    messageFormat: "RPY: <roll>,<pitch>,<yaw>, F: 000",
+    calibrateCommand: "CALIBRATE",
+    note: "Future ESP32-S3 MPU-6500 6-axis quaternion orientation source; no live connection yet.",
   }),
   position: Object.freeze({
     min: -1.5,

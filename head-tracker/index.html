@@ -23,7 +23,9 @@
           <span class="brand-mark" aria-hidden="true">HT</span>
           <span>HEAD TRACKER <span class="brand-subtitle">/ MANUAL VISUALIZER</span></span>
         </a>
-        <span class="mode-indicator"><span class="status-dot"></span> MANUAL MODE</span>
+        <span class="tracking-status" id="tracking-status" data-state="idle" role="status" aria-live="polite">
+          <span class="status-dot"></span><span id="tracking-status-text">Idle</span>
+        </span>
       </header>
 
       <section class="workspace" aria-label="Headset visualizer">
@@ -55,7 +57,11 @@
               <p class="eyebrow">MANUAL CONTROLS</p>
               <h2>Pose adjustment</h2>
             </div>
-            <span class="manual-tag">LOCAL</span>
+            <div class="tracking-actions">
+              <button class="button button-track" id="tracking-toggle" type="button">Start AprilTag Tracking</button>
+              <button class="button button-muted" id="zero-local" type="button" disabled>Zero Local</button>
+              <button class="button button-muted" id="calibrate-hook" type="button" disabled>CALIBRATE (ESP32 Hook)</button>
+            </div>
           </div>
 
           <div class="gizmo-mode" role="group" aria-label="Gizmo mode">
@@ -66,24 +72,24 @@
           <section class="control-section" aria-labelledby="rotation-heading">
             <div class="section-title">
               <h3 id="rotation-heading">Rotation</h3>
-              <span class="axis-key">X · Y · Z</span>
+              <span class="axis-key">ROLL · PITCH · YAW</span>
             </div>
             <div class="control-row">
-              <label class="axis-label axis-x" for="rotation-x-number">X</label>
-              <input id="rotation-x-range" type="range" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-x" aria-label="Rotate around X axis">
-              <input id="rotation-x-number" class="number-input" type="number" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-x" aria-label="Rotation X in degrees">
+              <label class="axis-label axis-x" for="rotation-roll-number">R</label>
+              <input id="rotation-roll-range" type="range" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-roll" aria-label="Roll around X axis">
+              <input id="rotation-roll-number" class="number-input" type="number" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-roll" aria-label="Roll in degrees">
               <span class="unit">°</span>
             </div>
             <div class="control-row">
-              <label class="axis-label axis-y" for="rotation-y-number">Y</label>
-              <input id="rotation-y-range" type="range" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-y" aria-label="Rotate around Y axis">
-              <input id="rotation-y-number" class="number-input" type="number" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-y" aria-label="Rotation Y in degrees">
+              <label class="axis-label axis-y" for="rotation-pitch-number">P</label>
+              <input id="rotation-pitch-range" type="range" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-pitch" aria-label="Pitch around Y axis">
+              <input id="rotation-pitch-number" class="number-input" type="number" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-pitch" aria-label="Pitch in degrees">
               <span class="unit">°</span>
             </div>
             <div class="control-row">
-              <label class="axis-label axis-z" for="rotation-z-number">Z</label>
-              <input id="rotation-z-range" type="range" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-z" aria-label="Rotate around Z axis">
-              <input id="rotation-z-number" class="number-input" type="number" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-z" aria-label="Rotation Z in degrees">
+              <label class="axis-label axis-z" for="rotation-yaw-number">Z</label>
+              <input id="rotation-yaw-range" type="range" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-yaw" aria-label="Yaw around Z axis">
+              <input id="rotation-yaw-number" class="number-input" type="number" min="-180" max="180" step="1" value="0" data-pose-axis="rotation-yaw" aria-label="Yaw in degrees">
               <span class="unit">°</span>
             </div>
           </section>
@@ -119,7 +125,7 @@
           </div>
         </aside>
       </section>
-      <footer class="page-footer">Manual pose controls · Sensor input is not active</footer>
+      <footer class="page-footer">AprilTag position tracking · ESP32-S3 orientation input is a future hook</footer>
     </main>
   </body>
 </html>

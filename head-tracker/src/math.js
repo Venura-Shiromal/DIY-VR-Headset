@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { CONFIG } from "./config.js";
 
 export function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
@@ -32,4 +33,285 @@ export function createMappedEuler(readings, orientationConfig) {
   }
 
   return new THREE.Euler(mapped.x, mapped.y, mapped.z, orientationConfig.eulerOrder);
+}
+
+export function mapDriverPosition(pose, frame = CONFIG.driver.frame, origin = null) {
+  const position = {};
+  for (const targetAxis of ["x", "y", "z"]) {
+    const mapping = frame.axes[targetAxis];
+    const reading = Number(pose[mapping.source]);
+    const baseline = origin ? Number(origin[mapping.source]) : 0;
+    if (!Number.isFinite(reading) || !Number.isFinite(baseline)) {
+      throw new TypeError(`Invalid driver position on ${mapping.source}`);
+    }
+    let delta = reading - baseline;
+    if (Math.abs(delta) <= frame.deadbandMeters) delta = 0;
+    position[targetAxis] = delta * mapping.sign * frame.unitsPerMeter;
+  }
+  return position;
+}
+
+const SOURCE_HOOKS = Object.freeze({
+  replay: "Replay source is not implemented yet.",
+  esp32: "ESP32 source is not implemented yet.",
+});
+
+export function createSourceHook(name) {
+  if (!(name in SOURCE_HOOKS)) throw new TypeError(`Unknown source hook: ${name}`);
+  return Object.freeze({
+    async startTracking() {
+      throw new Error(SOURCE_HOOKS[name]);
+    },
+    async stopTracking() {},
+  });
+}
+
+export class DriverSource {
+  constructor({
+    url = CONFIG.driver.websocketUrl,
+    connectionTimeoutMs = CONFIG.driver.connectionTimeoutMs,
+    stopTimeoutMs = CONFIG.driver.stopTimeoutMs,
+    reconnectBaseMs = CONFIG.driver.reconnectBaseMs,
+    reconnectMaxMs = CONFIG.driver.reconnectMaxMs,
+    onStatus = () => {},
+    onPose = () => {},
+  } = {}) {
+    this.url = url;
+    this.connectionTimeoutMs = connectionTimeoutMs;
+    this.stopTimeoutMs = stopTimeoutMs;
+    this.reconnectBaseMs = reconnectBaseMs;
+    this.reconnectMaxMs = reconnectMaxMs;
+    this.onStatus = onStatus;
+    this.onPose = onPose;
+    this.state = "idle";
+    this.socket = null;
+    this.reconnectTimer = null;
+    this.timeoutTimer = null;
+    this.stopTimer = null;
+    this.stopResolver = null;
+    this.stopRejecter = null;
+    this.shouldRun = false;
+    this.tracking = false;
+    this.reconnectAttempt = 0;
+    this.lastPose = null;
+    this.localOrigin = null;
+  }
+
+  async startTracking() {
+    if (this.shouldRun) return;
+    this.shouldRun = true;
+    this.reconnectAttempt = 0;
+    this.lastPose = null;
+    this.localOrigin = null;
+    this._setStatus("connecting", false);
+    if (this.socket?.readyState === WebSocket.OPEN) {
+      this._sendStart(this.socket);
+      return;
+    }
+    this._connect();
+  }
+
+  async stopTracking() {
+    if (!this.shouldRun && this.state === "idle") return;
+    this.shouldRun = false;
+    clearTimeout(this.reconnectTimer);
+    clearTimeout(this.timeoutTimer);
+    this.reconnectTimer = null;
+    this.timeoutTimer = null;
+
+    if (this.socket?.readyState === WebSocket.OPEN) {
+      this._setStatus("connecting", true);
+      this.stopPromise = new Promise((resolve, reject) => {
+        this.stopResolver = resolve;
+        this.stopRejecter = reject;
+        this.stopTimer = setTimeout(() => {
+          this._setStatus("error", true, "Timed out waiting for the driver's stop acknowledgement.");
+          this._rejectStop(new Error("Timed out waiting for the driver's stop acknowledgement."));
+        }, this.stopTimeoutMs);
+      });
+      try {
+        this.socket.send(JSON.stringify({ cmd: "stop" }));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this._setStatus("error", true, message);
+        this._rejectStop(error);
+      }
+      return this.stopPromise;
+    }
+
+    if (this.socket && this.socket.readyState !== WebSocket.CLOSED) {
+      this.stopPromise = new Promise((resolve) => {
+        this.stopResolver = resolve;
+        this.socket.close();
+      });
+      return this.stopPromise;
+    }
+
+    this._finishStopped();
+  }
+
+  zeroLocal() {
+    if (!this.lastPose) return false;
+    this.localOrigin = { x: this.lastPose.x, y: this.lastPose.y, z: this.lastPose.z };
+    this.onPose(mapDriverPosition(this.lastPose, CONFIG.driver.frame, this.localOrigin), this.lastPose);
+    return true;
+  }
+
+  _connect() {
+    if (!this.shouldRun) return;
+    this._setStatus("connecting", false);
+
+    let socket;
+    try {
+      socket = new WebSocket(this.url);
+    } catch (error) {
+      this._scheduleReconnect(error.message);
+      return;
+    }
+    this.socket = socket;
+
+    this.timeoutTimer = setTimeout(() => {
+      if (this.state === "tracking" || !this.shouldRun) return;
+      socket.close();
+      this._scheduleReconnect("Timed out connecting to the AprilTag driver.");
+    }, this.connectionTimeoutMs);
+
+    socket.addEventListener("open", () => {
+      if (!this.shouldRun) {
+        socket.close();
+        return;
+      }
+      this._sendStart(socket);
+    });
+
+    socket.addEventListener("message", (event) => this._handleMessage(event.data));
+    socket.addEventListener("error", () => {
+      if (this.shouldRun && this.state !== "tracking") {
+        this._setStatus("connecting", false, "WebSocket connection error.");
+      }
+    });
+    socket.addEventListener("close", () => {
+      clearTimeout(this.timeoutTimer);
+      this.timeoutTimer = null;
+      if (!this.shouldRun) {
+        if (this.state === "error") this._resolveStop();
+        else this._finishStopped();
+      } else {
+        this._scheduleReconnect("Driver connection closed.");
+      }
+    });
+  }
+
+  _handleMessage(rawMessage) {
+    let message;
+    try {
+      message = JSON.parse(rawMessage);
+    } catch {
+      this._setStatus("error", false, "Driver sent invalid JSON.");
+      this.shouldRun = false;
+      this.socket?.close();
+      return;
+    }
+    if (!message || typeof message !== "object" || Array.isArray(message)) return;
+
+    if (message.type === "status") {
+      if (message.tracking === true) {
+        clearTimeout(this.timeoutTimer);
+        this.timeoutTimer = null;
+        this.reconnectAttempt = 0;
+        this._setStatus("tracking", true);
+        return;
+      }
+      if (message.error) {
+        this.shouldRun = false;
+        this._setStatus("error", false, message.error);
+        this.socket?.close();
+        if (this.stopResolver) this._resolveStop();
+        return;
+      }
+      if (!this.shouldRun) this._finishStopped();
+      return;
+    }
+
+    if (
+      message.type !== "pose" ||
+      message.tracking !== true ||
+      !["x", "y", "z"].every((axis) => Number.isFinite(Number(message[axis])))
+    ) {
+      return;
+    }
+
+    this.lastPose = { x: Number(message.x), y: Number(message.y), z: Number(message.z) };
+    this.onPose(
+      mapDriverPosition(this.lastPose, CONFIG.driver.frame, this.localOrigin),
+      message,
+    );
+  }
+
+  _sendStart(socket) {
+    clearTimeout(this.timeoutTimer);
+    this.timeoutTimer = setTimeout(() => {
+      if (this.state === "tracking" || !this.shouldRun) return;
+      socket.close();
+      this._scheduleReconnect("Timed out waiting for the driver to start.");
+    }, this.connectionTimeoutMs);
+    socket.send(JSON.stringify({ cmd: "start" }));
+  }
+
+  _scheduleReconnect(error = "") {
+    if (!this.shouldRun || this.reconnectTimer) return;
+    clearTimeout(this.timeoutTimer);
+    this.timeoutTimer = null;
+    if (error) this._setStatus("connecting", false, error);
+    const delay = Math.min(
+      this.reconnectBaseMs * 2 ** this.reconnectAttempt,
+      this.reconnectMaxMs,
+    );
+    this.reconnectAttempt += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this._connect();
+    }, delay);
+  }
+
+  _setStatus(state, tracking, error = "") {
+    this.state = state;
+    this.tracking = tracking;
+    this.onStatus({ state, tracking, error });
+  }
+
+  _finishStopped() {
+    clearTimeout(this.stopTimer);
+    this.stopTimer = null;
+    this._setStatus("idle", false);
+    this._resolveStop();
+  }
+
+  _resolveStop() {
+    if (!this.stopResolver) return;
+    const resolve = this.stopResolver;
+    this.stopResolver = null;
+    this.stopRejecter = null;
+    clearTimeout(this.stopTimer);
+    this.stopTimer = null;
+    resolve();
+  }
+
+  _rejectStop(error) {
+    if (!this.stopRejecter) return;
+    const reject = this.stopRejecter;
+    this.stopRejecter = null;
+    this.stopResolver = null;
+    clearTimeout(this.stopTimer);
+    this.stopTimer = null;
+    reject(error);
+  }
+}
+
+export function createManualSource() {
+  return Object.freeze({
+    mode: "manual",
+    async startTracking() {},
+    async stopTracking() {},
+  });
 }

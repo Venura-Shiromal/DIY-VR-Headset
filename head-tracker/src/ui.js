@@ -1,19 +1,32 @@
 import { CONFIG } from "./config.js";
 import { clamp, toDegrees, toRadians } from "./math.js";
 
-const rotationAxes = ["x", "y", "z"];
+const rotationAxes = ["roll", "pitch", "yaw"];
 const positionAxes = ["x", "y", "z"];
 
 function axisInput(axisName) {
   return document.querySelectorAll(`[data-pose-axis="${axisName}"]`);
 }
 
-export function bindPoseUI({ headset, setMode, resetView }) {
+export function bindPoseUI({ headset, setMode, setManualEnabled, resetView, driver }) {
   const inputs = document.querySelectorAll("[data-pose-axis]");
+  const manualControls = [
+    ...inputs,
+    ...document.querySelectorAll("[data-transform-mode]"),
+    document.querySelector("#reset-pose"),
+  ];
+  const statusBadge = document.querySelector("#tracking-status");
+  const statusText = document.querySelector("#tracking-status-text");
+  const trackingButton = document.querySelector("#tracking-toggle");
+  const zeroButton = document.querySelector("#zero-local");
+  const calibrateButton = document.querySelector("#calibrate-hook");
+  let poseAvailable = false;
+  let trackingActive = false;
 
   function syncFromModel() {
     for (const axis of rotationAxes) {
-      const degrees = toDegrees(headset.rotation[axis]);
+      const objectAxis = CONFIG.orientation.axisMapping[axis];
+      const degrees = toDegrees(headset.rotation[objectAxis]);
       for (const input of axisInput(`rotation-${axis}`)) {
         input.value = String(Math.round(degrees));
       }
@@ -52,7 +65,8 @@ export function bindPoseUI({ headset, setMode, resetView }) {
     const normalized = Number(bounded.toFixed(precision));
 
     if (kind === "rotation") {
-      headset.rotation[axis] = toRadians(normalized);
+      const objectAxis = CONFIG.orientation.axisMapping[axis];
+      headset.rotation[objectAxis] = toRadians(normalized);
       headset.rotation.order = CONFIG.orientation.eulerOrder;
     } else {
       headset.position[axis] = normalized;
@@ -63,6 +77,20 @@ export function bindPoseUI({ headset, setMode, resetView }) {
     }
     headset.updateMatrixWorld(true);
     syncFromModel();
+  }
+
+  function setTrackingState({ state, tracking, error = "" }) {
+    const locked = tracking || state === "connecting";
+    setManualEnabled(!locked);
+    for (const control of manualControls) control.disabled = locked;
+    if (state === "connecting" && !tracking) poseAvailable = false;
+    statusBadge.dataset.state = state;
+    trackingActive = tracking;
+    statusText.textContent = state[0].toUpperCase() + state.slice(1);
+    statusBadge.title = error;
+    trackingButton.textContent = locked ? "Stop Tracking" : "Start AprilTag Tracking";
+    trackingButton.setAttribute("aria-label", trackingButton.textContent);
+    zeroButton.disabled = !tracking || !poseAvailable;
   }
 
   for (const input of inputs) {
@@ -89,7 +117,42 @@ export function bindPoseUI({ headset, setMode, resetView }) {
   });
 
   document.querySelector("#reset-view").addEventListener("click", resetView);
-  syncFromModel();
+  trackingButton.addEventListener("click", async () => {
+    trackingButton.disabled = true;
+    try {
+      if (driver.state === "idle" || (driver.state === "error" && !trackingActive)) {
+        await driver.startTracking();
+      } else {
+        await driver.stopTracking();
+      }
+    } catch (error) {
+      setTrackingState({
+        state: "error",
+        tracking: driver.tracking,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      trackingButton.disabled = false;
+    }
+  });
 
-  return { syncFromModel };
+  zeroButton.addEventListener("click", () => {
+    if (!driver.zeroLocal()) {
+      zeroButton.disabled = true;
+    }
+  });
+
+  calibrateButton.disabled = true;
+  calibrateButton.title = "Reserved for the future ESP32-S3 CALIBRATE command.";
+  syncFromModel();
+  setTrackingState({ state: "idle", tracking: false });
+
+  return {
+    syncFromModel,
+    setTrackingState,
+    setPoseAvailable(available) {
+      poseAvailable = available;
+      zeroButton.disabled = !available || !trackingActive;
+    },
+  };
 }
