@@ -1,9 +1,14 @@
+#define _CRT_SECURE_NO_WARNINGS
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+
+#pragma warning(push)
+#pragma warning(disable : 4100 4265 4458 4996)
 #include <openvr_driver.h>
+#pragma warning(pop)
 
 #include <atomic>
 #include <cmath>
