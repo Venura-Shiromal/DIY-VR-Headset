@@ -96,7 +96,6 @@ public:
         if (running_.load(std::memory_order_acquire)) {
             return;
         }
-        Stop();
         running_.store(true, std::memory_order_release);
         thread_ = std::thread(&UdpPoseReceiver::Loop, this);
     }
@@ -126,6 +125,7 @@ private:
         WSADATA wsa{};
         if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
             vr::VRDriverLog()->Log(err_msg_);
+            running_.store(false, std::memory_order_release);
             return;
         }
 
@@ -133,6 +133,7 @@ private:
         if (s == INVALID_SOCKET) {
             vr::VRDriverLog()->Log(err_msg_);
             WSACleanup();
+            running_.store(false, std::memory_order_release);
             return;
         }
 
@@ -148,6 +149,7 @@ private:
             vr::VRDriverLog()->Log(err_msg_);
             closesocket(s);
             WSACleanup();
+            running_.store(false, std::memory_order_release);
             return;
         }
 
@@ -258,7 +260,6 @@ public:
     }
 
     void EnterStandby() override {}
-    void LeaveStandby() override {}
 
     void* GetComponent(const char* pchComponentNameAndVersion) override {
         if (std::strcmp(pchComponentNameAndVersion, vr::IVRDisplayComponent_Version) == 0) {
@@ -284,9 +285,6 @@ public:
 
         // Driver reports OpenCV camera axes: +X right, +Y down, +Z forward.
         // SteamVR expects: +X right, +Y up, -Z forward.
-        // Convert position: (x, -y, -z).
-        // Convert rotation: apply a 180 deg X-axis basis quaternion (0,1,0,0) to the
-        // camera-frame quaternion so the result is expressed in SteamVR axes.
         vr::HmdQuaternion_t q_cam = RpyDegToQuatZYX(snap.roll_deg, snap.pitch_deg, snap.yaw_deg);
         const vr::HmdQuaternion_t q_basis_x180 = {0.0, 1.0, 0.0, 0.0};
         pose.qRotation = QuatMultiply(QuatMultiply(q_basis_x180, q_cam), QuatConjugate(q_basis_x180));
@@ -360,9 +358,10 @@ public:
         return true;
     }
 
-    void RunFrame() override {
+    void PushPose() {
         if (object_id_ != vr::k_unTrackedDeviceIndexInvalid) {
-            vr::VRServerDriverHost()->TrackedDevicePoseUpdated(object_id_, GetPose(), sizeof(vr::DriverPose_t));
+            vr::VRServerDriverHost()->TrackedDevicePoseUpdated(
+                object_id_, GetPose(), sizeof(vr::DriverPose_t));
         }
     }
 
@@ -402,7 +401,7 @@ public:
     }
 
     void RunFrame() override {
-        hmd_.RunFrame();
+        hmd_.PushPose();
     }
 
     bool ShouldBlockStandbyMode() override { return false; }
