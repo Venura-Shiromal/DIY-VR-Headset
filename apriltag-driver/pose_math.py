@@ -1,4 +1,4 @@
-"""Pose, rotation, and quaternion helpers shared by the camera tools."""
+"""Pose and rotation-matrix helpers shared by the camera tools."""
 
 import cv2
 import numpy as np
@@ -38,7 +38,11 @@ def solve_tag_pose(
             )
         except cv2.error:
             continue
-        if not solved or not np.all(np.isfinite(rotation_vector)) or not np.all(np.isfinite(translation)):
+        if (
+            not solved
+            or not np.all(np.isfinite(rotation_vector))
+            or not np.all(np.isfinite(translation))
+        ):
             continue
         if float(translation[2, 0]) <= 0.0:
             continue
@@ -80,115 +84,34 @@ def compose_cube_pose(
     ):
         raise ValueError("pose extrinsics must be finite 3D vectors and 3x3 matrices")
 
-    center_cam = (
-        translation_cam_from_tag
-        + rotation_cam_from_tag @ translation_tag_to_cube
-    )
-    # R_tag_to_cube maps cube-basis vectors into tag coordinates, so it
-    # post-multiplies R_cam_from_tag without a transpose here.
+    center_cam = translation_cam_from_tag + rotation_cam_from_tag @ translation_tag_to_cube
     rotation_cam_from_cube = rotation_cam_from_tag @ rotation_tag_to_cube
     return center_cam, rotation_cam_from_cube
 
 
-def matrix_to_quaternion(rotation: np.ndarray) -> np.ndarray:
-    """Convert a 3x3 rotation matrix to a normalized [w, x, y, z] quaternion."""
-    matrix = np.asarray(rotation, dtype=np.float64)
-    if matrix.shape != (3, 3) or not np.all(np.isfinite(matrix)):
-        raise ValueError("rotation must be a finite 3x3 matrix")
-
-    trace = float(np.trace(matrix))
-    if trace > 0.0:
-        scale = np.sqrt(trace + 1.0) * 2.0
-        quaternion = np.array(
-            [
-                0.25 * scale,
-                (matrix[2, 1] - matrix[1, 2]) / scale,
-                (matrix[0, 2] - matrix[2, 0]) / scale,
-                (matrix[1, 0] - matrix[0, 1]) / scale,
-            ]
-        )
-    else:
-        largest_diagonal = int(np.argmax(np.diag(matrix)))
-        if largest_diagonal == 0:
-            scale = np.sqrt(max(0.0, 1.0 + matrix[0, 0] - matrix[1, 1] - matrix[2, 2])) * 2.0
-            quaternion = np.array(
-                [
-                    (matrix[2, 1] - matrix[1, 2]) / scale,
-                    0.25 * scale,
-                    (matrix[0, 1] + matrix[1, 0]) / scale,
-                    (matrix[0, 2] + matrix[2, 0]) / scale,
-                ]
-            )
-        elif largest_diagonal == 1:
-            scale = np.sqrt(max(0.0, 1.0 + matrix[1, 1] - matrix[0, 0] - matrix[2, 2])) * 2.0
-            quaternion = np.array(
-                [
-                    (matrix[0, 2] - matrix[2, 0]) / scale,
-                    (matrix[0, 1] + matrix[1, 0]) / scale,
-                    0.25 * scale,
-                    (matrix[1, 2] + matrix[2, 1]) / scale,
-                ]
-            )
-        else:
-            scale = np.sqrt(max(0.0, 1.0 + matrix[2, 2] - matrix[0, 0] - matrix[1, 1])) * 2.0
-            quaternion = np.array(
-                [
-                    (matrix[1, 0] - matrix[0, 1]) / scale,
-                    (matrix[0, 2] + matrix[2, 0]) / scale,
-                    (matrix[1, 2] + matrix[2, 1]) / scale,
-                    0.25 * scale,
-                ]
-            )
-
-    norm = float(np.linalg.norm(quaternion))
-    if not np.isfinite(norm) or norm < 1e-12:
-        raise ValueError("rotation produced an invalid quaternion")
-    return quaternion / norm
-
-
-def quaternion_to_matrix(quaternion: np.ndarray) -> np.ndarray:
-    """Convert a [w, x, y, z] quaternion to a 3x3 rotation matrix."""
-    values = np.asarray(quaternion, dtype=np.float64)
-    if values.shape != (4,) or not np.all(np.isfinite(values)):
-        raise ValueError("quaternion must be a finite [w, x, y, z] vector")
-    norm = float(np.linalg.norm(values))
-    if norm < 1e-12:
-        raise ValueError("quaternion norm must be non-zero")
-    w, x, y, z = values / norm
-    return np.array(
-        [
-            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-        ],
-        dtype=np.float64,
-    )
-
-
-def average_quaternions(quaternions: np.ndarray, weights: np.ndarray) -> np.ndarray:
-    """Area-weight normalized quaternions after hemisphere-aligning to the largest weight."""
-    values = np.asarray(quaternions, dtype=np.float64)
+def average_rotation_matrices(
+    rotations: np.ndarray,
+    weights: np.ndarray,
+) -> np.ndarray:
+    """Area-weight rotation matrices and project their mean back onto SO(3)."""
+    values = np.asarray(rotations, dtype=np.float64)
     weight_values = np.asarray(weights, dtype=np.float64)
-    if values.ndim != 2 or values.shape[1] != 4 or len(values) == 0:
-        raise ValueError("quaternions must be a non-empty Nx4 array")
+    if values.ndim != 3 or values.shape[1:] != (3, 3) or len(values) == 0:
+        raise ValueError("rotations must be a non-empty Nx3x3 array")
     if weight_values.shape != (len(values),) or not np.all(np.isfinite(weight_values)):
-        raise ValueError("weights must be one finite value per quaternion")
+        raise ValueError("weights must be one finite value per rotation")
     if np.any(weight_values <= 0.0) or not np.all(np.isfinite(values)):
-        raise ValueError("quaternions must be finite and weights must be positive")
+        raise ValueError("rotations must be finite and weights must be positive")
 
-    norms = np.linalg.norm(values, axis=1)
-    if np.any(norms < 1e-12):
-        raise ValueError("quaternion norms must be non-zero")
-    values = values / norms[:, np.newaxis]
-    reference = values[int(np.argmax(weight_values))]
-    aligned = values.copy()
-    aligned[np.dot(aligned, reference) < 0.0] *= -1.0
-
-    mean = np.average(aligned, axis=0, weights=weight_values)
-    norm = float(np.linalg.norm(mean))
-    if not np.isfinite(norm) or norm < 1e-12:
-        raise ValueError("weighted quaternion mean is degenerate")
-    return mean / norm
+    weighted_mean = np.average(values, axis=0, weights=weight_values)
+    left, _, right_transpose = np.linalg.svd(weighted_mean)
+    orientation = left @ right_transpose
+    correction = np.eye(3, dtype=np.float64)
+    correction[2, 2] = 1.0 if np.linalg.det(orientation) >= 0.0 else -1.0
+    projected = left @ correction @ right_transpose
+    if not np.all(np.isfinite(projected)):
+        raise ValueError("rotation averaging produced a non-finite result")
+    return projected
 
 
 def rotation_matrix_to_rpy(
@@ -260,44 +183,19 @@ def rotation_matrix_from_rpy(
     return rotation_z @ rotation_y @ rotation_x
 
 
-def invert_pitch_in_rotation(
-    rotation: np.ndarray,
-    euler_order: str = "ZYX",
-    degrees: bool = True,
-) -> np.ndarray:
-    """Invert only the extracted pitch angle and reconstruct the same ZYX convention."""
-    return apply_rpy_axis_inversions(
-        rotation,
-        invert_pitch=True,
-        euler_order=euler_order,
-        degrees=degrees,
-    )
-
-
-def apply_rpy_axis_inversions(
-    rotation: np.ndarray,
+def apply_rpy_signs(
+    rpy: dict[str, float],
+    invert_roll: bool = False,
     invert_pitch: bool = False,
     invert_yaw: bool = False,
-    euler_order: str = "ZYX",
-    degrees: bool = True,
-    invert_roll: bool = False,
-) -> np.ndarray:
-    """Apply selected Euler-axis sign flips once, then rebuild the rotation."""
-    roll, pitch, yaw = rotation_matrix_to_rpy(
-        rotation,
-        euler_order=euler_order,
-        degrees=degrees,
-    )
-    if invert_roll:
-        roll = -roll
-    if invert_pitch:
-        pitch = -pitch
-    if invert_yaw:
-        yaw = -yaw
-    return rotation_matrix_from_rpy(
-        roll,
-        pitch,
-        yaw,
-        euler_order=euler_order,
-        degrees=degrees,
-    )
+) -> dict[str, float]:
+    """Apply requested sign changes directly to the RPY values."""
+    signs = {
+        "roll": -1.0 if invert_roll else 1.0,
+        "pitch": -1.0 if invert_pitch else 1.0,
+        "yaw": -1.0 if invert_yaw else 1.0,
+    }
+    result = {axis: float(rpy[axis]) * signs[axis] for axis in signs}
+    if not all(np.isfinite(value) for value in result.values()):
+        raise ValueError("roll, pitch, and yaw must be finite")
+    return result

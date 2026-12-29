@@ -21,6 +21,7 @@ from calibrate_cube import (
 import driver
 from config import (
     HALF_CUBE_M,
+    INVERT_ROLL,
     INVERT_PITCH,
     INVERT_YAW,
     TAG_OFFSETS,
@@ -28,12 +29,9 @@ from config import (
     dist_coeffs,
 )
 from pose_math import (
-    apply_rpy_axis_inversions,
-    average_quaternions,
+    apply_rpy_signs,
+    average_rotation_matrices,
     compose_cube_pose,
-    invert_pitch_in_rotation,
-    matrix_to_quaternion,
-    quaternion_to_matrix,
     rotation_matrix_from_rpy,
     rotation_matrix_to_rpy,
 )
@@ -62,11 +60,6 @@ def main() -> None:
         determinant = float(np.linalg.det(extrinsic))
         assert np.allclose(extrinsic.T @ extrinsic, np.eye(3), atol=1e-10)
         assert np.isclose(determinant, 1.0, atol=1e-10)
-        assert np.allclose(
-            quaternion_to_matrix(matrix_to_quaternion(extrinsic)),
-            extrinsic,
-            atol=1e-10,
-        )
 
     rotation_tag_to_cube = CUBE_ROTATIONS[3]
     rotation_cam_from_cube = (
@@ -96,52 +89,46 @@ def main() -> None:
         (31.0, -17.0, 24.0),
         atol=1e-10,
     )
-    inverted_rotation = invert_pitch_in_rotation(rotation_cam_from_cube)
     assert np.allclose(
-        rotation_matrix_to_rpy(inverted_rotation),
-        (31.0, 17.0, 24.0),
-        atol=1e-10,
-    )
-    assert np.allclose(
-        rotation_matrix_from_rpy(31.0, 17.0, 24.0),
-        inverted_rotation,
-        atol=1e-10,
-    )
-    yaw_inverted_rotation = apply_rpy_axis_inversions(
-        rotation_cam_from_cube,
-        invert_yaw=True,
-    )
-    assert np.allclose(
-        rotation_matrix_to_rpy(yaw_inverted_rotation),
-        (31.0, -17.0, -24.0),
-        atol=1e-10,
-    )
-    both_axes_inverted = apply_rpy_axis_inversions(
-        rotation_cam_from_cube,
-        invert_pitch=True,
-        invert_yaw=True,
-    )
-    assert np.allclose(
-        rotation_matrix_to_rpy(both_axes_inverted),
-        (31.0, 17.0, -24.0),
-        atol=1e-10,
-    )
-
-    quaternion = matrix_to_quaternion(rotation_cam_from_cube)
-    recovered_quaternion = average_quaternions(
-        np.stack([quaternion, -quaternion]),
-        np.array([4.0, 1.0]),
-    )
-    assert np.allclose(
-        quaternion_to_matrix(recovered_quaternion),
+        rotation_matrix_from_rpy(31.0, -17.0, 24.0),
         rotation_cam_from_cube,
         atol=1e-10,
     )
+    sample_rpy = {"roll": 31.0, "pitch": -17.0, "yaw": 24.0}
+    assert apply_rpy_signs(sample_rpy) == sample_rpy
+    assert apply_rpy_signs(sample_rpy, invert_roll=True) == {
+        "roll": -31.0,
+        "pitch": -17.0,
+        "yaw": 24.0,
+    }
+    assert apply_rpy_signs(sample_rpy, invert_pitch=True) == {
+        "roll": 31.0,
+        "pitch": 17.0,
+        "yaw": 24.0,
+    }
+    assert apply_rpy_signs(sample_rpy, invert_yaw=True) == {
+        "roll": 31.0,
+        "pitch": -17.0,
+        "yaw": -24.0,
+    }
+    averaged_rotation = average_rotation_matrices(
+        np.stack(
+            [
+                rotation_matrix_from_rpy(0.0, 0.0, 10.0),
+                rotation_matrix_from_rpy(0.0, 0.0, 30.0),
+            ]
+        ),
+        np.array([1.0, 3.0]),
+    )
+    averaged_yaw = rotation_matrix_to_rpy(averaged_rotation)[2]
+    assert 10.0 < averaged_yaw < 30.0
+    assert abs(averaged_yaw - 30.0) < abs(averaged_yaw - 10.0)
     assert np.allclose(
-        quaternion_to_matrix(matrix_to_quaternion(rotation_cam_from_cube)),
-        rotation_cam_from_cube,
+        averaged_rotation.T @ averaged_rotation,
+        np.eye(3),
         atol=1e-10,
     )
+    assert np.isclose(np.linalg.det(averaged_rotation), 1.0, atol=1e-10)
 
     known = {
         face: (np.eye(3) if index == 0 else CUBE_ROTATIONS[index * 3])
@@ -294,11 +281,13 @@ def main() -> None:
         assert np.isclose(inverted_pose["rpy"]["pitch"], 17.0, atol=0.1)
         default_pose = driver.estimate_cube_pose([calibrated])
         assert default_pose is not None
-        assert INVERT_PITCH is True
+        assert INVERT_ROLL is False
+        assert INVERT_PITCH is False
         assert INVERT_YAW is False
-        assert np.isclose(default_pose["rpy"]["pitch"], 17.0, atol=0.1)
+        assert np.isclose(default_pose["rpy"]["pitch"], -17.0, atol=0.1)
         assert np.isclose(default_pose["rpy"]["roll"], 31.0, atol=0.1)
         assert np.isclose(default_pose["rpy"]["yaw"], 24.0, atol=0.1)
+        assert "quat" not in default_pose
         yaw_pose = driver.estimate_cube_pose(
             [calibrated],
             invert_pitch=False,
@@ -308,27 +297,13 @@ def main() -> None:
         assert np.isclose(yaw_pose["rpy"]["pitch"], -17.0, atol=0.1)
         assert np.isclose(yaw_pose["rpy"]["roll"], 31.0, atol=0.1)
         assert np.isclose(yaw_pose["rpy"]["yaw"], -24.0, atol=0.1)
-        assert np.allclose(
-            quaternion_to_matrix(inverted_pose["quat"]),
-            inverted_pose["rotation"],
-            atol=1e-10,
-        )
-        assert np.allclose(
-            rotation_matrix_from_rpy(**inverted_pose["rpy"]),
-            inverted_pose["rotation"],
-            atol=1e-10,
-        )
-        assert np.allclose(
-            quaternion_to_matrix(yaw_pose["quat"]),
-            rotation_matrix_from_rpy(**yaw_pose["rpy"]),
-            atol=1e-10,
-        )
+        assert np.allclose(inverted_pose["rotation"], default_pose["rotation"], atol=1e-10)
         assert driver.estimate_cube_pose([unknown]) is None
     finally:
         driver.TAG_OFFSETS = original_offsets
 
     print(
-        "Pose math, independent pitch/yaw inversion, calibration connectivity guidance, "
+        "Pose math, RPY signs, matrix SO(3) averaging, calibration connectivity guidance, "
         "partial-face calibration, unknown-ID filtering, and IPPE pose checks passed."
     )
 

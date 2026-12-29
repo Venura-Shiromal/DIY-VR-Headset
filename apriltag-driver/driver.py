@@ -1,9 +1,10 @@
-"""On-demand AprilTag camera driver and local JSON WebSocket server."""
+"""On-demand AprilTag camera driver, local JSON WebSocket server, and SteamVR UDP bridge."""
 
 import argparse
 import asyncio
 import json
 import logging
+import socket
 import threading
 import time
 from typing import Any
@@ -34,16 +35,17 @@ from config import (
     dist_coeffs,
 )
 from pose_math import (
-    apply_rpy_axis_inversions,
-    average_quaternions,
+    average_rotation_matrices,
+    apply_rpy_signs,
     compose_cube_pose,
-    matrix_to_quaternion,
-    quaternion_to_matrix,
     rotation_matrix_to_rpy,
     solve_tag_pose,
 )
 
 LOGGER = logging.getLogger("apriltag-driver")
+UDP_HOST = "127.0.0.1"
+UDP_PORT = 9009
+
 OBJECT_CORNERS = np.array(
     [
         [-TAG_SIZE_M / 2, TAG_SIZE_M / 2, 0.0],
@@ -69,7 +71,7 @@ def estimate_cube_pose(
 ) -> dict[str, Any] | None:
     """Fuse whichever calibrated face-tag poses are valid in this frame."""
     centers: list[np.ndarray] = []
-    quaternions: list[np.ndarray] = []
+    rotations: list[np.ndarray] = []
     weights: list[float] = []
     tag_ids: list[int] = []
 
@@ -104,7 +106,6 @@ def estimate_cube_pose(
             tag_extrinsic["t_tag_to_cube"],
             dtype=np.float64,
         ).reshape(3, 1)
-        # t_tag_to_cube is the center's vector from the tag origin in tag coordinates.
         center, rotation_cam_from_cube = compose_cube_pose(
             rotation_cam_from_tag,
             translation_vector,
@@ -118,7 +119,7 @@ def estimate_cube_pose(
             continue
 
         centers.append(center)
-        quaternions.append(matrix_to_quaternion(rotation_cam_from_cube))
+        rotations.append(rotation_cam_from_cube)
         weights.append(area)
         tag_ids.append(tag_id)
 
@@ -127,28 +128,22 @@ def estimate_cube_pose(
 
     area_weights = np.asarray(weights, dtype=np.float64)
     weighted_center = np.average(np.stack(centers), axis=0, weights=area_weights)
-    weighted_quaternion = average_quaternions(np.stack(quaternions), area_weights)
-    fused_rotation = quaternion_to_matrix(weighted_quaternion)
-    if invert_roll or invert_pitch or invert_yaw:
-        fused_rotation = apply_rpy_axis_inversions(
-            fused_rotation,
-            invert_roll=invert_roll,
-            invert_pitch=invert_pitch,
-            invert_yaw=invert_yaw,
-            euler_order=EULER_ORDER,
-            degrees=DEGREES,
-        )
-        weighted_quaternion = matrix_to_quaternion(fused_rotation)
+    fused_rotation = average_rotation_matrices(np.stack(rotations), area_weights)
     roll, pitch, yaw = rotation_matrix_to_rpy(
         fused_rotation,
         euler_order=EULER_ORDER,
         degrees=DEGREES,
     )
+    rpy = apply_rpy_signs(
+        {"roll": roll, "pitch": pitch, "yaw": yaw},
+        invert_roll=invert_roll,
+        invert_pitch=invert_pitch,
+        invert_yaw=invert_yaw,
+    )
     return {
         "position": weighted_center,
         "rotation": fused_rotation,
-        "quat": weighted_quaternion,
-        "rpy": {"roll": roll, "pitch": pitch, "yaw": yaw},
+        "rpy": rpy,
         "tags": tag_ids,
     }
 
@@ -164,6 +159,8 @@ class CameraWorker:
         invert_pitch: bool,
         invert_yaw: bool,
         invert_roll: bool,
+        udp_host: str = UDP_HOST,
+        udp_port: int = UDP_PORT,
     ) -> None:
         self._loop = loop
         self._messages = messages
@@ -171,6 +168,7 @@ class CameraWorker:
         self._invert_roll = invert_roll
         self._invert_pitch = invert_pitch
         self._invert_yaw = invert_yaw
+        self._udp_target = (udp_host, udp_port)
         self._stop_event = threading.Event()
         self._thread = threading.Thread(target=self._run, name="apriltag-camera", daemon=True)
 
@@ -200,11 +198,13 @@ class CameraWorker:
 
     def _run(self) -> None:
         capture: cv2.VideoCapture | None = None
+        udp_sock: socket.socket | None = None
         preview_window = "AprilTag Driver Preview"
         error: str | None = None
         opened = False
 
         try:
+            udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             capture = cv2.VideoCapture(CAM_INDEX)
             capture.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_W)
             capture.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_H)
@@ -236,6 +236,17 @@ class CameraWorker:
 
                 if estimate is not None:
                     center = estimate["position"]
+                    rpy = estimate["rpy"]
+                    payload = (
+                        f"{float(rpy['roll']):.3f},"
+                        f"{float(rpy['pitch']):.3f},"
+                        f"{float(rpy['yaw']):.3f},"
+                        f"{float(center[0]):.4f},"
+                        f"{float(center[1]):.4f},"
+                        f"{float(center[2]):.4f}"
+                    ).encode("ascii")
+                    udp_sock.sendto(payload, self._udp_target)
+
                     self._publish(
                         {
                             "type": "pose",
@@ -243,8 +254,7 @@ class CameraWorker:
                             "x": float(center[0]),
                             "y": float(center[1]),
                             "z": float(center[2]),
-                            "quat": [float(value) for value in estimate["quat"]],
-                            "rpy": estimate["rpy"],
+                            "rpy": rpy,
                             "tags": estimate["tags"],
                             "count": len(estimate["tags"]),
                             "ts": time.time(),
@@ -285,6 +295,8 @@ class CameraWorker:
         finally:
             if capture is not None:
                 capture.release()
+            if udp_sock is not None:
+                udp_sock.close()
             if self._preview:
                 cv2.destroyAllWindows()
             status: dict[str, Any] = {"type": "status", "tracking": False}
@@ -304,12 +316,16 @@ class DriverSession:
         invert_pitch: bool = INVERT_PITCH,
         invert_yaw: bool = INVERT_YAW,
         invert_roll: bool = INVERT_ROLL,
+        udp_host: str = UDP_HOST,
+        udp_port: int = UDP_PORT,
     ) -> None:
         self.messages: asyncio.Queue[str] = asyncio.Queue(maxsize=32)
         self.preview = preview
         self.invert_roll = invert_roll
         self.invert_pitch = invert_pitch
         self.invert_yaw = invert_yaw
+        self.udp_host = udp_host
+        self.udp_port = udp_port
         self.worker: CameraWorker | None = None
         self._transition_lock = asyncio.Lock()
 
@@ -325,6 +341,8 @@ class DriverSession:
                 self.invert_pitch,
                 self.invert_yaw,
                 self.invert_roll,
+                udp_host=self.udp_host,
+                udp_port=self.udp_port,
             )
             self.worker.start()
 
@@ -412,6 +430,8 @@ async def run_server(
     preview: bool,
     host: str,
     port: int,
+    udp_host: str = UDP_HOST,
+    udp_port: int = UDP_PORT,
     invert_pitch: bool = INVERT_PITCH,
     invert_yaw: bool = INVERT_YAW,
     invert_roll: bool = INVERT_ROLL,
@@ -421,6 +441,8 @@ async def run_server(
         invert_pitch=invert_pitch,
         invert_yaw=invert_yaw,
         invert_roll=invert_roll,
+        udp_host=udp_host,
+        udp_port=udp_port,
     )
     client_lock = asyncio.Lock()
 
@@ -435,7 +457,13 @@ async def run_server(
         ping_interval=20,
         ping_timeout=20,
     ):
-        LOGGER.info("AprilTag driver listening at ws://%s:%d", host, port)
+        LOGGER.info(
+            "AprilTag driver listening at ws://%s:%d and forwarding UDP to %s:%d",
+            host,
+            port,
+            udp_host,
+            udp_port,
+        )
         await asyncio.Future()
 
 
@@ -444,6 +472,8 @@ def main() -> None:
     parser.add_argument("--preview", action="store_true", help="show the OpenCV debug preview")
     parser.add_argument("--host", default=WS_HOST, help="WebSocket bind host")
     parser.add_argument("--port", type=int, default=WS_PORT, help="WebSocket bind port")
+    parser.add_argument("--udp-host", default=UDP_HOST, help="SteamVR tracker UDP host")
+    parser.add_argument("--udp-port", type=int, default=UDP_PORT, help="SteamVR tracker UDP port")
     roll_group = parser.add_mutually_exclusive_group()
     roll_group.add_argument(
         "--invert-roll",
@@ -491,9 +521,11 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
+    if not 1 <= args.udp_port <= 65535:
+        parser.error("--udp-port must be between 1 and 65535")
     LOGGER.info(
         "Pose rotation convention: EULER_ORDER=%s; R=Rz(yaw) @ Ry(pitch) @ Rx(roll); "
-        "roll about +X, pitch about +Y, yaw about +Z; quat=[w,x,y,z] from the same R; "
+        "roll about +X, pitch about +Y, yaw about +Z; RPY signs are applied independently; "
         "INVERT_ROLL=%s, INVERT_PITCH=%s, INVERT_YAW=%s",
         EULER_ORDER,
         args.invert_roll,
@@ -506,6 +538,8 @@ def main() -> None:
                 args.preview,
                 args.host,
                 args.port,
+                args.udp_host,
+                args.udp_port,
                 args.invert_pitch,
                 args.invert_yaw,
                 args.invert_roll,

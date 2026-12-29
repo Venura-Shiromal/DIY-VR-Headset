@@ -1,0 +1,37 @@
+name: Build OpenVR Driver (x64 Release)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Setup NuGet
+        uses: NuGet/setup-nuget@v1
+
+      - name: Restore NuGet packages
+        working-directory: ./openvr
+        run: nuget restore openvr_driver.vcxproj
+
+      - name: Build x64 Release DLL
+        working-directory: ./openvr
+        run: msbuild openvr_driver.vcxproj /p:Configuration=Release /p:Platform=x64 /p:BuildInParallel=true /v:m /nologo
+
+      - name: Upload DLL artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: driver_openvr-x64-release
+          path: openvr/bin/win64/driver_openvr.dll
+          retention-days: 30

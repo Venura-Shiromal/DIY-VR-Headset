@@ -23,7 +23,7 @@ python sanity_check.py
 
 The intrinsics in `config.py` are approximate defaults for a 640x480 camera. Replace `camera_matrix` and `dist_coeffs` with a calibration for the actual camera. Detection quadrilaterals below 80 px² are discarded.
 
-Roll, pitch, and yaw inversion are independent output settings in `config.py`: `INVERT_ROLL = False`, `INVERT_PITCH = True`, and `INVERT_YAW = True` by default. Override any flag for one driver run with `--invert-roll` / `--no-invert-roll`, `--invert-pitch` / `--no-invert-pitch`, or `--invert-yaw` / `--no-invert-yaw`. Selected Euler flips are applied once to the fused output rotation before deriving both quaternion and RPY; each flag changes only its named Euler angle.
+Roll, pitch, and yaw sign changes are independent RPY output settings in `config.py`; all default to `False`. Override any flag for one driver run with `--invert-roll` / `--no-invert-roll`, `--invert-pitch` / `--no-invert-pitch`, or `--invert-yaw` / `--no-invert-yaw`. Each selected sign is applied directly to its extracted Euler value.
 
 ## Physical cube and extrinsic convention
 
@@ -41,7 +41,7 @@ The front tag's local right-handed frame defines the cube reference basis (`R_ta
 
 The matrix name follows the existing driver API: `R_tag_to_cube` maps cube-frame components into tag coordinates, so `v_tag = R_tag_to_cube @ v_cube` and `R_cam_from_cube = R_cam_from_tag @ R_tag_to_cube`. For a simultaneous pair, `Q_ab = R_cam_from_tag_a.T @ R_cam_from_tag_b = R_tag_a_to_cube @ R_tag_b_to_cube.T`; this is the direction used to solve the face graph. Translation is composed as `t_cam_cube = t_cam_tag + R_cam_from_tag @ t_tag_to_cube`. All saved/configured matrices are checked for `R.T @ R = I` and `det(R) = +1`.
 
-The face extrinsics do not include an OpenCV-camera-to-Three.js basis transform. `driver.py` serializes camera-from-cube rotation as `[w,x,y,z]` and `ZYX` degree RPY, with any configured pitch/yaw inversion already reflected consistently in both. The consumer applies only the camera-to-scene coordinate basis in `head-tracker/src/config.js` (`basisQuaternionWxyz`) through `head-tracker/src/math.js` (`mapDriverRotation`); it does not apply additional yaw or pitch sign corrections. Do not bake that basis conversion into `TAG_OFFSETS`.
+The face extrinsics do not include an OpenCV-camera-to-Three.js basis transform. The driver emits only `ZYX` degree RPY, with any configured sign changes applied to the emitted RPY values. The test game performs its OpenCV-to-Three.js basis alignment at the consumer. Do not bake that basis conversion into `TAG_OFFSETS`.
 
 The current five-face calibration maps ID 1 to front, 2 to right, 3 to left, 0 to top, and 4 to bottom. The back face is untagged and omitted from both `TAG_OFFSETS` and `cube_calibration.json`. The supplied capture report measured 3.20° mean / 4.15° maximum snap error and 0° closure error on each of its four face pairs. The driver ignores IDs absent from `TAG_OFFSETS` and continues estimating from whichever calibrated faces are visible.
 
@@ -51,8 +51,8 @@ The server accepts one visualizer client at a time:
 
 - Client control: `{"cmd":"start"}` opens and starts the camera worker. `{"cmd":"stop"}` stops it, waits for `VideoCapture.release()`, and then reports idle.
 - Server start: `{"type":"status","tracking":true}` is sent only after camera open succeeds.
-- Server pose: `{"type":"pose","tracking":true,"x":0.0,"y":0.0,"z":0.5,"quat":[1.0,0.0,0.0,0.0],"rpy":{"roll":0.0,"pitch":0.0,"yaw":0.0},"tags":[0,1],"count":2,"ts":1730000000.0}`. `x`, `y`, and `z` are fused cube-center camera coordinates in meters (OpenCV camera axes: +X right, +Y down, +Z forward). `quat` is the fused camera-from-cube rotation as normalized `[w,x,y,z]`; quaternion signs are hemisphere-aligned against the largest-area tag before area-weighted averaging. `rpy` is derived from that fused rotation using `Rz(yaw) @ Ry(pitch) @ Rx(roll)` (`EULER_ORDER = "ZYX"`, degrees by default). `tags` lists accepted tag IDs; `count` is the accepted detection count; `ts` is Unix time in seconds.
+- Server pose: `{"type":"pose","tracking":true,"x":0.0,"y":0.0,"z":0.5,"rpy":{"roll":0.0,"pitch":0.0,"yaw":0.0},"tags":[0,1],"count":2,"ts":1730000000.0}`. `x`, `y`, and `z` are fused cube-center camera coordinates in meters (OpenCV camera axes: +X right, +Y down, +Z forward). `rpy` is extracted from the area-weighted SO(3) rotation-matrix mean using `Rz(yaw) @ Ry(pitch) @ Rx(roll)` (`EULER_ORDER = "ZYX"`, degrees by default). `tags` lists accepted tag IDs; `count` is the accepted detection count; `ts` is Unix time in seconds.
 - Server stop: `{"type":"status","tracking":false}` is sent after the camera is released. An initialization/runtime failure also sends `tracking:false` and an `error` string.
 - Client disconnect stops the worker and releases the camera. A second simultaneous client is rejected.
 
-Frames are sent only when at least one configured tag passes area and pose checks. Position is contour-area weighted; rotations are averaged as quaternions on SO(3), never as Euler angles. No-detection frames are not emitted.
+Frames are sent only when at least one configured tag passes area and pose checks. Position and rotation matrices are contour-area weighted; the weighted rotation matrix is projected back onto SO(3) with SVD before RPY extraction. Raw Euler angles are never averaged. No-detection frames are not emitted.

@@ -5,14 +5,14 @@ import numpy as np  # pyright: ignore[reportMissingImports]
 TAG_SIZE_M = 0.045
 HALF_CUBE_M = 0.03125
 CAM_INDEX = 0
-FRAME_W = 640
-FRAME_H = 480
+FRAME_W = 1280
+FRAME_H = 720
 EULER_ORDER = "ZYX"
 DEGREES = True
 # Output-axis adjustments; independent of calibrated per-face TAG_OFFSETS.
-INVERT_ROLL: bool = False
+INVERT_ROLL: bool = True
 INVERT_PITCH: bool = False
-INVERT_YAW: bool = False
+INVERT_YAW: bool = True
 
 # R_tag_to_cube is the cube-basis-to-tag-basis rotation used by
 # R_cam_from_cube = R_cam_from_tag @ R_tag_to_cube. Matrices are listed as
