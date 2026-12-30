@@ -1,4 +1,4 @@
-# DIY VR Headset (Apriltag Head Tracker)
+# SteamVR Supported DIY VR Headset (Apriltag Head Tracker)
 
 Custom OpenVR head-tracking setup that pairs a webcam + AprilTag HMD tracker with a lightweight C++ SteamVR driver (`driver_apriltag_tracker.dll`) alongside `driver_null`, keeping axis transforms, calibration, and smoothing in Python without routine DLL rebuilds.
 
